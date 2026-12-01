@@ -19,7 +19,7 @@ pub struct Store {
 
 impl Store {
     pub fn open(root: &Path) -> anyhow::Result<Self> {
-        for d in ["objects", "tmp", "cache/thumb"] {
+        for d in ["objects", "tmp", "cache/thumb", "import"] {
             std::fs::create_dir_all(root.join(d))
                 .with_context(|| format!("create {}", root.join(d).display()))?;
         }
@@ -47,6 +47,11 @@ impl Store {
 
     pub fn db_path(&self) -> PathBuf {
         self.root.join("mnimi.db")
+    }
+
+    /// Drop-folder for server-side imports (Takeout zips, folders) + reports.
+    pub fn import_dir(&self) -> PathBuf {
+        self.root.join("import")
     }
 
     pub fn tmp_path(&self) -> PathBuf {
@@ -88,24 +93,38 @@ impl Store {
 
     /// Copy a local file into tmp while hashing it (used by `mnimi import`).
     pub fn stage_local(&self, src: &Path) -> anyhow::Result<(PathBuf, String, u64)> {
-        let tmp = self.tmp_path();
         let mut inp =
             std::fs::File::open(src).with_context(|| format!("open {}", src.display()))?;
-        let mut out = std::fs::File::create(&tmp)?;
-        let mut hasher = blake3::Hasher::new();
-        let mut buf = vec![0u8; 1 << 20];
-        let mut size = 0u64;
-        loop {
-            let n = inp.read(&mut buf)?;
-            if n == 0 {
-                break;
+        self.stage_reader(&mut inp)
+    }
+
+    /// Stream any reader (a file, a zip entry) into tmp while hashing it.
+    pub fn stage_reader(&self, inp: &mut dyn Read) -> anyhow::Result<(PathBuf, String, u64)> {
+        let tmp = self.tmp_path();
+        let res = (|| -> anyhow::Result<(String, u64)> {
+            let mut out = std::fs::File::create(&tmp)?;
+            let mut hasher = blake3::Hasher::new();
+            let mut buf = vec![0u8; 1 << 20];
+            let mut size = 0u64;
+            loop {
+                let n = inp.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                std::io::Write::write_all(&mut out, &buf[..n])?;
+                size += n as u64;
             }
-            hasher.update(&buf[..n]);
-            std::io::Write::write_all(&mut out, &buf[..n])?;
-            size += n as u64;
+            out.sync_all()?;
+            Ok((hasher.finalize().to_hex().to_string(), size))
+        })();
+        match res {
+            Ok((hash, size)) => Ok((tmp, hash, size)),
+            Err(e) => {
+                std::fs::remove_file(&tmp).ok();
+                Err(e)
+            }
         }
-        out.sync_all()?;
-        Ok((tmp, hasher.finalize().to_hex().to_string(), size))
     }
 
     /// Bytes used by originals + free space on the data filesystem.

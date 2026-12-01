@@ -30,6 +30,16 @@ pub struct AppState {
     pub db: Db,
     pub store: Store,
     pub jobs: Arc<Notify>,
+    /// The running/last server-side import, per user id.
+    pub imports: Arc<std::sync::Mutex<std::collections::HashMap<i64, ImportState>>>,
+}
+
+#[derive(Clone, Serialize, Default)]
+pub struct ImportState {
+    pub running: bool,
+    pub inputs: Vec<String>,
+    pub report: Option<crate::takeout::Report>,
+    pub error: Option<String>,
 }
 
 pub fn router(state: AppState, web: Option<PathBuf>) -> Router {
@@ -55,6 +65,8 @@ pub fn router(state: AppState, web: Option<PathBuf>) -> Router {
         .route("/assets/:id/thumb", get(thumb))
         .route("/assets/:id/original", get(original))
         .route("/trash", get(trash_list))
+        .route("/imports", get(imports_list))
+        .route("/imports/takeout", post(import_takeout))
         .route("/files", get(files))
         .route("/folders", post(create_folder))
         .route("/albums", get(list_albums).post(create_album))
@@ -507,11 +519,12 @@ pub struct Asset {
     owner_id: i64,
     owner: String,
     trashed_at: Option<i64>,
+    description: Option<String>,
 }
 
 const ASSET_COLS: &str = "a.id,a.blob_hash,a.media,a.mime,a.size,a.filename,a.folder,a.source_path,a.source_kind,d.name,
     a.taken_at,a.taken_src,a.uploaded_at,a.width,a.height,a.duration,a.camera_make,a.camera_model,a.lat,a.lon,
-    a.favorite,a.views,a.owner_id,u.display_name,a.trashed_at
+    a.favorite,a.views,a.owner_id,u.display_name,a.trashed_at,a.description
     FROM assets a JOIN users u ON u.id=a.owner_id LEFT JOIN devices d ON d.id=a.device_id";
 
 fn asset_row(r: &Row) -> rusqlite::Result<Asset> {
@@ -541,6 +554,7 @@ fn asset_row(r: &Row) -> rusqlite::Result<Asset> {
         owner_id: r.get(22)?,
         owner: r.get(23)?,
         trashed_at: r.get(24)?,
+        description: r.get(25)?,
     })
 }
 
@@ -767,7 +781,9 @@ async fn get_asset(
             let albums: Vec<serde_json::Value> = s
                 .query_map(params![id, u.id], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)? })))?
                 .collect::<Result<_, _>>()?;
-            Ok(json!({ "asset": a, "albums": albums, "mine": a.owner_id == u.id }))
+            let mut s = c.prepare("SELECT name FROM asset_people WHERE asset_id=?1 ORDER BY name")?;
+            let people: Vec<String> = s.query_map(params![id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok(json!({ "asset": a, "albums": albums, "people": people, "mine": a.owner_id == u.id }))
         })
         .await?;
     Ok(Json(v))
@@ -1304,4 +1320,126 @@ async fn album_remove(
         })
         .await?;
     Ok(Json(json!({ "removed": n })))
+}
+
+// ───────────────────────────── imports (Google Takeout) ─────────────────────────────
+
+/// Each user's private drop folder: `<data>/import/<username>/`. Copy Takeout
+/// zips or folders there (SMB, scp, USB) and start the import from the UI.
+fn user_import_dir(st: &AppState, u: &User) -> std::io::Result<PathBuf> {
+    let d = st.store.import_dir().join(&u.username);
+    std::fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+async fn imports_list(
+    State(st): State<AppState>,
+    Auth(u): Auth,
+) -> ApiResult<Json<serde_json::Value>> {
+    let dir = user_import_dir(&st, &u)?;
+    let mut items = Vec::new();
+    for e in std::fs::read_dir(&dir)?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let md = e.metadata()?;
+        let kind = if md.is_dir() {
+            "folder"
+        } else if name.to_lowercase().ends_with(".zip") {
+            "zip"
+        } else {
+            continue;
+        };
+        items.push(
+            json!({ "name": name, "kind": kind, "size": if md.is_file() { md.len() } else { 0 } }),
+        );
+    }
+    items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let state = st.imports.lock().unwrap().get(&u.id).cloned();
+    Ok(Json(
+        json!({ "folder": dir.display().to_string(), "items": items, "state": state }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct TakeoutReq {
+    names: Vec<String>,
+    #[serde(default)]
+    tz: Option<String>,
+}
+
+async fn import_takeout(
+    State(st): State<AppState>,
+    Auth(u): Auth,
+    Json(b): Json<TakeoutReq>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if b.names.is_empty() {
+        return Err(ApiError::bad("choose at least one zip or folder"));
+    }
+    let base = user_import_dir(&st, &u)?;
+    let mut inputs = Vec::new();
+    for n in &b.names {
+        if n.contains('/') || n.contains('\\') || n.starts_with('.') {
+            return Err(ApiError::bad("invalid name"));
+        }
+        inputs.extend(
+            crate::takeout::input_paths(&base, n).map_err(|e| ApiError::bad(format!("{e:#}")))?,
+        );
+    }
+    let tz_offset_min = crate::takeout::parse_tz(b.tz.as_deref().unwrap_or("local"))
+        .map_err(|e| ApiError::bad(e.to_string()))?;
+    {
+        let mut m = st.imports.lock().unwrap();
+        if m.values().any(|s| s.running) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "an import is already running",
+            ));
+        }
+        m.insert(
+            u.id,
+            ImportState {
+                running: true,
+                inputs: b.names.clone(),
+                report: None,
+                error: None,
+            },
+        );
+    }
+    let (db, store, imports, uid, jobs) = (
+        st.db.clone(),
+        st.store.clone(),
+        st.imports.clone(),
+        u.id,
+        st.jobs.clone(),
+    );
+    let opts = crate::takeout::Opts {
+        inputs,
+        username: u.username.clone(),
+        tz_offset_min,
+        reports_dir: Some(crate::takeout::default_reports_dir(&st.store)),
+    };
+    tokio::task::spawn_blocking(move || {
+        let imports2 = imports.clone();
+        let mut tick = 0u32;
+        let res = crate::takeout::run(&db, &store, &opts, &mut |r| {
+            if let Some(s) = imports2.lock().unwrap().get_mut(&uid) {
+                s.report = Some(r.clone());
+            }
+            tick += 1;
+            if tick.is_multiple_of(8) {
+                jobs.notify_one(); // start thumbnailing while the import continues
+            }
+        });
+        let mut m = imports.lock().unwrap();
+        let s = m.entry(uid).or_default();
+        s.running = false;
+        match res {
+            Ok(r) => s.report = Some(r),
+            Err(e) => s.error = Some(format!("{e:#}")),
+        }
+        jobs.notify_one();
+    });
+    Ok(Json(json!({ "started": true })))
 }

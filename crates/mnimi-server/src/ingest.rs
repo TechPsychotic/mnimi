@@ -171,20 +171,7 @@ pub fn ingest(
         ],
     )?;
     let id = tx.last_insert_rowid();
-    let camera = format!(
-        "{} {}",
-        meta.make.as_deref().unwrap_or(""),
-        meta.model.as_deref().unwrap_or("")
-    );
-    tx.execute(
-        "INSERT INTO assets_fts(rowid, filename, source_path, camera) VALUES (?1, ?2, ?3, ?4)",
-        params![
-            id,
-            filename,
-            prov.source_path.as_deref().unwrap_or(""),
-            camera.trim()
-        ],
-    )?;
+    crate::db::reindex_fts(&tx, id)?;
     if media_kind != "file" {
         tx.execute(
             "INSERT OR IGNORE INTO jobs(kind,asset_id,created_at) VALUES ('thumb',?1,?2)",

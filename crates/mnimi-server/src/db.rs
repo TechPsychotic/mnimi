@@ -150,6 +150,7 @@ impl Db {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
@@ -177,4 +178,58 @@ impl Db {
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp()
+}
+
+/// Schema version this binary expects (`PRAGMA user_version`).
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Forward-only migrations. `SCHEMA` above is the v1 baseline (all
+/// `IF NOT EXISTS`); each step here moves the database one version on.
+fn migrate(conn: &Connection) -> anyhow::Result<()> {
+    let mut v: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if v < 2 {
+        // v2: captions + people names (Google Takeout, later face naming) and a
+        // full-text index that covers them.
+        conn.execute_batch(
+            r#"
+            BEGIN;
+            ALTER TABLE assets ADD COLUMN description TEXT;
+            CREATE TABLE IF NOT EXISTS asset_people (
+              asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+              name     TEXT NOT NULL,
+              source   TEXT NOT NULL DEFAULT 'takeout',
+              PRIMARY KEY (asset_id, name)
+            );
+            DROP TABLE IF EXISTS assets_fts;
+            CREATE VIRTUAL TABLE assets_fts USING fts5(
+              filename, source_path, camera, text,
+              content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2'
+            );
+            INSERT INTO assets_fts(rowid, filename, source_path, camera, text)
+              SELECT id, filename, COALESCE(source_path, ''),
+                     TRIM(COALESCE(camera_make, '') || ' ' || COALESCE(camera_model, '')), ''
+              FROM assets;
+            PRAGMA user_version = 2;
+            COMMIT;
+            "#,
+        )?;
+        v = 2;
+    }
+    debug_assert_eq!(v, SCHEMA_VERSION);
+    Ok(())
+}
+
+/// (Re)write one asset's full-text row from its current columns.
+pub fn reindex_fts(conn: &Connection, asset_id: i64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM assets_fts WHERE rowid = ?1", [asset_id])?;
+    conn.execute(
+        "INSERT INTO assets_fts(rowid, filename, source_path, camera, text)
+         SELECT a.id, a.filename, COALESCE(a.source_path, ''),
+                TRIM(COALESCE(a.camera_make, '') || ' ' || COALESCE(a.camera_model, '')),
+                TRIM(COALESCE(a.description, '') || ' ' ||
+                     COALESCE((SELECT group_concat(name, ' ') FROM asset_people p WHERE p.asset_id = a.id), ''))
+         FROM assets a WHERE a.id = ?1",
+        [asset_id],
+    )?;
+    Ok(())
 }

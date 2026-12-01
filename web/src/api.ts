@@ -28,6 +28,7 @@ export type Asset = {
   owner_id: number;
   owner: string;
   trashed_at: number | null;
+  description: string | null;
 };
 
 export type SourceKind = "camera" | "screenshot" | "download" | "messaging" | "scan" | "edited" | "other";
@@ -62,6 +63,30 @@ export type Stats = {
   server: { blobs: number; stored_bytes: number; logical_bytes: number; dedup_saved: number; pending_jobs: number; disk_total: number; disk_free: number };
 };
 export type Device = { id: string; name: string; platform: string; created_at: number; last_seen: number | null; assets: number };
+export type TakeoutReport = {
+  media_new: number;
+  media_duplicate: number;
+  files_new: number;
+  files_duplicate: number;
+  sidecars_matched: number;
+  matched_by: Record<string, number>;
+  media_unmatched: number;
+  unmatched_examples: string[];
+  sidecars_orphan: number;
+  orphan_examples: string[];
+  albums_created: number;
+  album_links: number;
+  skipped_trashed: number;
+  skipped_other: number;
+  errors: string[];
+  entries_total: number;
+  entries_done: number;
+  started_at: number;
+  finished_at: number | null;
+  report_path: string | null;
+};
+export type ImportState = { running: boolean; inputs: string[]; report: TakeoutReport | null; error: string | null };
+export type Imports = { folder: string; items: { name: string; kind: "zip" | "folder"; size: number }[]; state: ImportState | null };
 export type FolderListing = { folder: string; folders: { name: string; count: number }[]; files: Asset[] };
 
 export class ApiError extends Error {
@@ -127,7 +152,9 @@ export const api = {
   timeline: (q: TimelineQuery) => req<Page>("GET", `/timeline${qs(q)}`),
   facets: () => req<Facets>("GET", "/facets"),
   stats: () => req<Stats>("GET", "/stats"),
-  asset: (id: number) => req<{ asset: Asset; albums: { id: number; title: string }[]; mine: boolean }>("GET", `/assets/${id}`),
+  asset: (id: number) => req<{ asset: Asset; albums: { id: number; title: string }[]; people: string[]; mine: boolean }>("GET", `/assets/${id}`),
+  imports: () => req<Imports>("GET", "/imports"),
+  importTakeout: (names: string[], tz: string) => req<{ started: boolean }>("POST", "/imports/takeout", { names, tz }),
   patchAsset: (id: number, b: Partial<{ favorite: boolean; filename: string; folder: string }>) => req<Asset>("PATCH", `/assets/${id}`, b),
   trash: (id: number) => req<void>("DELETE", `/assets/${id}`),
   restore: (id: number) => req<void>("POST", `/assets/${id}/restore`),

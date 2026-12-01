@@ -16,6 +16,7 @@ export function Viewer() {
   const me = useApp((s) => s.user);
   const [info, setInfo] = useState(() => window.innerWidth > 1100);
   const [albums, setAlbums] = useState<{ id: number; title: string }[]>([]);
+  const [people, setPeople] = useState<string[]>([]);
   const [picker, setPicker] = useState(false);
   const [full, setFull] = useState(false);
 
@@ -25,7 +26,16 @@ export function Viewer() {
     if (!a) return;
     setFull(false);
     api.view(a.id).catch(() => {});
-    api.asset(a.id).then((r) => setAlbums(r.albums)).catch(() => setAlbums([]));
+    api
+      .asset(a.id)
+      .then((r) => {
+        setAlbums(r.albums);
+        setPeople(r.people);
+      })
+      .catch(() => {
+        setAlbums([]);
+        setPeople([]);
+      });
   }, [a?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -142,6 +152,24 @@ export function Viewer() {
         <LiquidGlass as="aside" className="viewer-info" radius={26} bezel={20} refraction={20} blur={22} fill="rgba(7,10,24,0.55)" tint="rgba(255,255,255,0.015)">
           <h4>Details</h4>
           <dl>
+            {a.description && (
+              <>
+                <dt>Caption</dt>
+                <dd>{a.description}</dd>
+              </>
+            )}
+            {people.length > 0 && (
+              <>
+                <dt>People</dt>
+                <dd>
+                  {people.map((p) => (
+                    <span key={p} className="chip static">
+                      {p}
+                    </span>
+                  ))}
+                </dd>
+              </>
+            )}
             <dt>Taken</dt>
             <dd>
               {fmtFull(a.taken_at)}

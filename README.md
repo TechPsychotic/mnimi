@@ -48,7 +48,13 @@ mnimi serve [--addr 0.0.0.0:7070] [--web web/dist]
 mnimi user add <username> --password … [--name "Display Name"] [--admin]
 mnimi user list
 mnimi import <dir> --user <username> [--device "Old phone"] [--folder /Docs] [--media-in-files]
+mnimi import-takeout takeout-*.zip --user <username> [--tz +05:30]   # Google Photos + Drive
 ```
+
+**Moving off Google:** export Google Photos (and Drive) at takeout.google.com as
+.zip, copy the zips (no need to unzip) into `<data>/import/<username>/` on the
+server, then Settings → Import in the web UI (or run `import-takeout`). Dates,
+GPS, captions, favourites, people and albums come along; re-running is safe.
 
 `--data` (or `MNIMI_DATA`) chooses the data directory for every command.
 `import` is idempotent, so re-running it only adds new files.

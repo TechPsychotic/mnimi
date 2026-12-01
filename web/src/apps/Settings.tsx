@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Lens } from "../glass/Lens";
-import { api, type Asset, type Device, type Stats, type User } from "../api";
+import { api, type Asset, type Device, type Imports, type Stats, type User } from "../api";
 import { Logo } from "../components/Logo";
 import { PhotoGrid } from "../components/PhotoGrid";
 import { Toolbar } from "../glass/Toolbar";
@@ -12,14 +12,14 @@ import { useWindows } from "../windows";
 export default function Settings() {
   const rev = useApp((s) => s.rev);
   const me = useApp((s) => s.user)!;
-  const [tab, setTab] = useState<"storage" | "devices" | "people" | "trash" | "about">("storage");
+  const [tab, setTab] = useState<"storage" | "import" | "devices" | "people" | "trash" | "about">("storage");
   const chipsRef = useRef<HTMLDivElement>(null);
   return (
     <div className="app settings">
       <Toolbar>
         <div className="chips" ref={chipsRef}>
           <Lens host={chipsRef} dep={tab} />
-          {(["storage", "devices", "people", "trash", "about"] as const).map((t) => (
+          {(["storage", "import", "devices", "people", "trash", "about"] as const).map((t) => (
             <button key={t} data-lens-on={tab === t} className={`chip ${tab === t ? "on" : ""}`} onClick={() => setTab(t)}>
               {t === "people" ? "Users" : t[0].toUpperCase() + t.slice(1)}
             </button>
@@ -28,6 +28,7 @@ export default function Settings() {
       </Toolbar>
       <div className="app-scroll pad">
         {tab === "storage" && <Storage rev={rev} />}
+        {tab === "import" && <ImportTakeout />}
         {tab === "devices" && <Devices rev={rev} />}
         {tab === "people" && <Users me={me} />}
         {tab === "trash" && <Trash rev={rev} />}
@@ -247,6 +248,156 @@ function About({ me }: { me: User }) {
           Reset window layout
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Google Takeout → mními. The zips are read in place on the server. */
+function ImportTakeout() {
+  const [data, setData] = useState<Imports | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [tz, setTz] = useState("local");
+  const [err, setErr] = useState<string | null>(null);
+  const bump = useApp((s) => s.bump);
+  const running = !!data?.state?.running;
+
+  useEffect(() => {
+    let dead = false;
+    let t: ReturnType<typeof setTimeout>;
+    const load = () =>
+      api
+        .imports()
+        .then((d) => {
+          if (dead) return;
+          setData(d);
+          if (d.state?.running) t = setTimeout(load, 1500);
+          else if (d.state?.report?.finished_at) bump();
+        })
+        .catch((e) => setErr(e.message));
+    load();
+    return () => {
+      dead = true;
+      clearTimeout(t);
+    };
+  }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!data) return <div className="dim">Loading…</div>;
+  const r = data.state?.report;
+  const pct = r && r.entries_total ? Math.round((r.entries_done / r.entries_total) * 100) : 0;
+  const zipsSize = data.items.filter((i) => picked.has(i.name)).reduce((a, i) => a + i.size, 0);
+
+  return (
+    <div className="stack">
+      <div className="card stack">
+        <div className="card-h" style={{ marginBottom: 0 }}>
+          <Icon name="download" /> <b>Move your Google Photos & Drive here</b>
+        </div>
+        <ol className="steps">
+          <li>
+            Export at <a href="https://takeout.google.com" target="_blank" rel="noreferrer">takeout.google.com</a> — choose Google Photos (and Drive), .zip, 50 GB parts.
+          </li>
+          <li>
+            Copy the <code>takeout-*.zip</code> files (no need to unzip) into your import folder on the server:
+            <div className="mono small path">{data.folder}</div>
+          </li>
+          <li>Pick them below and start. Dates, places, captions, favourites, people and albums come along; re-running is safe.</li>
+        </ol>
+      </div>
+
+      {data.items.length === 0 ? (
+        <p className="dim small">Nothing in the import folder yet.</p>
+      ) : (
+        <div className="card stack">
+          {data.items.map((i) => (
+            <label key={i.name} className="row import-item">
+              <input
+                type="checkbox"
+                disabled={running}
+                checked={picked.has(i.name)}
+                onChange={(e) => {
+                  const n = new Set(picked);
+                  if (e.target.checked) n.add(i.name);
+                  else n.delete(i.name);
+                  setPicked(n);
+                }}
+              />
+              <Icon name={i.kind === "zip" ? "file" : "folder"} size={16} />
+              <span className="grow">{i.name}</span>
+              <span className="dim small">{i.kind === "zip" ? fmtBytes(i.size) : "folder"}</span>
+            </label>
+          ))}
+          <div className="row wrap">
+            <label className="row small dim">
+              Time zone for photos without EXIF dates
+              <select value={tz} onChange={(e) => setTz(e.target.value)} disabled={running}>
+                <option value="local">Server's zone</option>
+                <option value="+05:30">IST (+05:30)</option>
+                <option value="UTC">UTC</option>
+                <option value="+00:00">GMT (+00:00)</option>
+                <option value="-05:00">US Eastern (−05:00)</option>
+                <option value="-08:00">US Pacific (−08:00)</option>
+                <option value="+01:00">CET (+01:00)</option>
+              </select>
+            </label>
+            <span className="spacer" />
+            <button
+              className="btn primary"
+              disabled={running || picked.size === 0}
+              onClick={async () => {
+                setErr(null);
+                try {
+                  await api.importTakeout([...picked], tz);
+                  setData(await api.imports());
+                } catch (e) {
+                  setErr((e as Error).message);
+                }
+              }}
+            >
+              {running ? "Importing…" : `Import ${picked.size || ""}${zipsSize ? ` (${fmtBytes(zipsSize)})` : ""}`}
+            </button>
+          </div>
+          {err && <div className="auth-err">{err}</div>}
+        </div>
+      )}
+
+      {data.state && (
+        <div className="card stack">
+          <div className="card-h" style={{ marginBottom: 0 }}>
+            <b>{running ? "Importing" : data.state.error ? "Import failed" : "Last import"}</b>
+            <span className="spacer" />
+            <span className="dim small">{data.state.inputs.join(", ")}</span>
+          </div>
+          {running && (
+            <div className="meter">
+              <span className="m-photo" style={{ width: `${pct}%` }} />
+            </div>
+          )}
+          {data.state.error && <div className="auth-err">{data.state.error}</div>}
+          {r && (
+            <div className="stat-row">
+              <Stat label="Photos & videos" value={`${r.media_new.toLocaleString()} new`} />
+              <Stat label="Already here" value={(r.media_duplicate + r.files_duplicate).toLocaleString()} />
+              <Stat label="Drive files" value={r.files_new.toLocaleString()} />
+              <Stat label="Albums" value={`${r.albums_created} new`} />
+              <Stat label="Metadata matched" value={r.sidecars_matched.toLocaleString()} />
+              <Stat label="No metadata" value={r.media_unmatched.toLocaleString()} />
+            </div>
+          )}
+          {r && !running && (r.media_unmatched > 0 || r.sidecars_orphan > 0 || r.errors.length > 0) && (
+            <details className="small">
+              <summary className="dim">
+                {r.media_unmatched} without metadata · {r.sidecars_orphan} orphan sidecars · {r.errors.length} errors
+              </summary>
+              <div className="mono small dim report-list">
+                {[...r.errors, ...r.unmatched_examples.map((x) => `no metadata: ${x}`), ...r.orphan_examples.map((x) => `orphan: ${x}`)].map((x, i) => (
+                  <div key={i}>{x}</div>
+                ))}
+              </div>
+              {r.report_path && <div className="dim">Full report: <code>{r.report_path}</code></div>}
+            </details>
+          )}
+        </div>
+      )}
     </div>
   );
 }

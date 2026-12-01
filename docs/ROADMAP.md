@@ -85,15 +85,26 @@ logo) is display text only — accented paths break cargo/npm/Docker/cross tools
 - [ ] Virtualised timeline (only render visible rows) for 100k+ libraries
 - [ ] Integration tests for the HTTP API (auth, visibility, albums)
 
-### P1 — Migration off Google (top priority after P0)
-- [ ] **Google Takeout importer**: walks the Takeout zip/tree, pairs each media
-      file with its JSON sidecar (`photoTakenTime`, `geoData`, `description`,
-      `people`, album folders). Handles the 46/47-char truncated sidecar names,
-      `(1)` duplicate suffix placement, `-edited` variants, and the newer
-      `.supplemental-metadata.json` naming. Albums → mními albums. Drive
-      exports → Files.
-- [ ] Resumable, idempotent (hash dedup means re-running is safe); progress UI
-- [ ] Import report: counts, skipped, unmatched sidecars
+### P1 — Migration off Google — done 2026-12-01
+- [x] **Google Takeout importer** (`mnimi import-takeout`, and Settings →
+      Import in the web UI). Reads extracted folders **or the takeout-*.zip
+      parts in place** (two passes: index every JSON sidecar across all parts,
+      then stream media — a sidecar may live in another part). Sidecar matching
+      covers `.json` / `.supplemental-metadata.json` (and truncated forms), the
+      `(n)` duplicate counter moving after the extension, `-edited` copies,
+      dropped extensions, title fallback and live-photo videos; unmatched files
+      are reported, not guessed.
+- [x] Metadata: EXIF date wins, else `photoTakenTime` converted to wall clock
+      (`--tz`, default server zone); GPS (0,0 = none), favourites, captions and
+      people (searchable), original device folder → screenshot/WhatsApp/camera
+      kinds; trashed items skipped. Albums (not "Photos from YYYY") with
+      `metadata.json` titles/descriptions; Drive → Files under `/Drive/…`.
+- [x] Resumable/idempotent (content hashing; album links and metadata only
+      fill gaps); per-user drop folder `<data>/import/<user>/`; JSON report in
+      `<data>/import/reports/`; progress in the UI.
+- [x] Schema migrations (`PRAGMA user_version`; v2 = captions, people, FTS).
+- [ ] Verified only against synthetic fixtures so far — run on a real export
+      and extend the matcher with anything it reports as unmatched.
 
 ### P2 — Auto-backup clients
 - [ ] **Android/iOS app (Flutter)** — `mnimi-photos`: gallery UI + background

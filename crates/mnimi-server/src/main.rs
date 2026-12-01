@@ -8,6 +8,7 @@ mod import;
 mod ingest;
 mod media;
 mod store;
+mod takeout;
 mod worker;
 
 use std::net::SocketAddr;
@@ -61,6 +62,18 @@ enum Cmd {
         #[arg(long)]
         media_in_files: bool,
     },
+    /// Import a Google Takeout export: extracted folder(s) and/or the
+    /// takeout-*.zip parts (read in place, no extraction needed).
+    ImportTakeout {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(long)]
+        user: String,
+        /// Zone for sidecar times when a photo has no EXIF date: +05:30, -0800,
+        /// UTC, or "local" (default: this machine's zone at each photo's date).
+        #[arg(long, default_value = "local")]
+        tz: String,
+    },
     /// Manage users.
     User {
         #[command(subcommand)]
@@ -104,7 +117,12 @@ async fn main() -> anyhow::Result<()> {
             store.clean_stale_tmp();
             let jobs = Arc::new(tokio::sync::Notify::new());
             worker::spawn(db.clone(), store.clone(), jobs.clone());
-            let state = api::AppState { db, store, jobs };
+            let state = api::AppState {
+                db,
+                store,
+                jobs,
+                imports: Default::default(),
+            };
             let app = api::router(state, web);
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
@@ -141,6 +159,34 @@ async fn main() -> anyhow::Result<()> {
                 )
             })
             .await??;
+        }
+        Cmd::ImportTakeout { inputs, user, tz } => {
+            let tz_offset_min = takeout::parse_tz(&tz)?;
+            let reports_dir = Some(takeout::default_reports_dir(&store));
+            let (db, store) = (db.clone(), store.clone());
+            let rep = tokio::task::spawn_blocking(move || {
+                let opts = takeout::Opts {
+                    inputs,
+                    username: user,
+                    tz_offset_min,
+                    reports_dir,
+                };
+                let mut last = 0u64;
+                takeout::run(&db, &store, &opts, &mut |r| {
+                    if r.entries_done >= last + 200 || r.finished_at.is_some() {
+                        last = r.entries_done;
+                        eprintln!(
+                            "  … {}/{} entries · {} new, {} already stored",
+                            r.entries_done,
+                            r.entries_total,
+                            r.media_new + r.files_new,
+                            r.media_duplicate + r.files_duplicate
+                        );
+                    }
+                })
+            })
+            .await??;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
         }
         Cmd::User {
             cmd:

@@ -113,7 +113,7 @@ pub fn run(db: &Db, store: &Store, o: Opts) -> anyhow::Result<()> {
             }
         }
         let total = new + dup + failed;
-        if total % 50 == 0 {
+        if total.is_multiple_of(50) {
             eprintln!("  … {total} files ({new} new, {dup} already stored)");
         }
     }
