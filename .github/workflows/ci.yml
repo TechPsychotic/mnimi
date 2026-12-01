@@ -1,9 +1,9 @@
 name: CI
 
+# Manual only: GitHub Actions minutes are unavailable on this account (billing),
+# so nothing runs on push/PR. Trigger from the Actions tab if that changes.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
