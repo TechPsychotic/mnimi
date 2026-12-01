@@ -1,0 +1,10 @@
+{
+  "name": "mními",
+  "short_name": "mními",
+  "description": "Your photos and files, on your own network.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07080d",
+  "theme_color": "#07080d",
+  "icons": [{ "src": "/mu.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

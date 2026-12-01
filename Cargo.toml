@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/mnimi-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/TechPsychotic/mnimi"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Image decoding is ~20x slower unoptimised; keep deps fast in dev builds.
+[profile.dev.package."*"]
+opt-level = 2

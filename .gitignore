@@ -1,0 +1,8 @@
+/target
+/web/node_modules
+/web/dist
+/mnimi-data
+/dist
+*.db
+*.db-wal
+*.db-shm

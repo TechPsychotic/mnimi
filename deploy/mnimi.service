@@ -1,0 +1,27 @@
+[Unit]
+Description=mními — LAN photo & file cloud
+After=network-online.target local-fs.target
+Wants=network-online.target
+# Don't start against an empty mountpoint if the USB disk is missing.
+RequiresMountsFor=@DATA@
+
+[Service]
+User=mnimi
+Group=mnimi
+Environment=MNIMI_DATA=@DATA@
+Environment=MNIMI_WEB=/opt/mnimi/web
+Environment=MNIMI_ADDR=0.0.0.0:7070
+Environment=RUST_LOG=mnimi=info
+ExecStart=/opt/mnimi/mnimi serve
+Restart=on-failure
+RestartSec=3
+Nice=5
+IOSchedulingClass=best-effort
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=@DATA@
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
