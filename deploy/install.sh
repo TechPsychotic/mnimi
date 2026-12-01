@@ -16,7 +16,6 @@ id mnimi >/dev/null 2>&1 || useradd --system --home /opt/mnimi --shell /usr/sbin
 install -d -o mnimi -g mnimi "$DATA"
 install -d /opt/mnimi
 install -m 755 mnimi /opt/mnimi/mnimi
-rm -rf /opt/mnimi/web && cp -r web /opt/mnimi/web
 sed "s#@DATA@#$DATA#" mnimi.service > /etc/systemd/system/mnimi.service
 systemctl daemon-reload
 systemctl enable --now mnimi

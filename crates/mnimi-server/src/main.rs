@@ -1,6 +1,8 @@
 //! mními — a LAN cloud for a household's photos and files.
 
 mod api;
+#[cfg(test)]
+mod api_tests;
 mod auth;
 mod db;
 mod discovery;
@@ -114,11 +116,7 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.cmd {
         Cmd::Serve { addr, web, no_mdns } => {
-            let web = web.or_else(default_web);
-            match &web {
-                Some(w) => tracing::info!("web UI: {}", w.display()),
-                None => tracing::warn!("no web UI found (build web/ or pass --web); API only"),
-            }
+            let web = select_web(web);
             store.clean_stale_tmp();
             {
                 // Stale resumable sessions: now, then hourly.
@@ -256,6 +254,29 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// `--web DIR` > web UI baked into the binary > a web/dist found on disk.
+fn select_web(arg: Option<PathBuf>) -> api::Web {
+    if let Some(dir) = arg {
+        tracing::info!("web UI: {}", dir.display());
+        return api::Web::Dir(dir);
+    }
+    #[cfg(feature = "embed-web")]
+    if api::embedded_available() {
+        tracing::info!("web UI: embedded");
+        return api::Web::Embedded;
+    }
+    match default_web() {
+        Some(dir) => {
+            tracing::info!("web UI: {}", dir.display());
+            api::Web::Dir(dir)
+        }
+        None => {
+            tracing::warn!("no web UI found (build web/ or pass --web); API only");
+            api::Web::None
+        }
+    }
 }
 
 fn default_web() -> Option<PathBuf> {

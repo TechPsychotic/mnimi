@@ -81,9 +81,11 @@ logo) is display text only — accented paths break cargo/npm/Docker/cross tools
       **phone** = full-screen gallery with bottom tab bar
 - [x] Pi packaging: `deploy/build-pi.sh` (cargo-zigbuild / cross), `install.sh`,
       hardened systemd unit — *scripted, not yet run on real Pi hardware*
-- [ ] Embed `web/dist` into the binary (single-file deploy)
+- [x] Embed `web/dist` into the binary (`--features embed-web`; the Pi build
+      uses it — single-file deploy)
 - [ ] Virtualised timeline (only render visible rows) for 100k+ libraries
-- [ ] Integration tests for the HTTP API (auth, visibility, albums)
+- [x] Integration tests for the HTTP API (setup/auth, privacy until shared,
+      unsharing, owner-only edits, dedup, path normalisation, trash)
 
 ### P1 — Migration off Google — done 2026-12-01
 - [x] **Google Takeout importer** (`mnimi import-takeout`, and Settings →

@@ -35,6 +35,8 @@ People, semantic search, and disk mirroring.
 cd web && npm install && npm run build && cd ..
 # server (data dir holds originals, thumbnails and mnimi.db)
 cargo run -- --data ./mnimi-data serve --addr 0.0.0.0:7070
+# single binary with the UI baked in (what the Pi build ships):
+cargo build --release --features embed-web
 # → http://localhost:7070, where the first visit creates the admin account
 ```
 

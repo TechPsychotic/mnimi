@@ -9,7 +9,6 @@ RequiresMountsFor=@DATA@
 User=mnimi
 Group=mnimi
 Environment=MNIMI_DATA=@DATA@
-Environment=MNIMI_WEB=/opt/mnimi/web
 Environment=MNIMI_ADDR=0.0.0.0:7070
 Environment=RUST_LOG=mnimi=info
 ExecStart=/opt/mnimi/mnimi serve

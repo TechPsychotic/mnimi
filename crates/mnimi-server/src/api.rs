@@ -42,7 +42,17 @@ pub struct ImportState {
     pub error: Option<String>,
 }
 
-pub fn router(state: AppState, web: Option<PathBuf>) -> Router {
+/// Where the web UI comes from.
+pub enum Web {
+    /// A built `web/dist` on disk (`--web`, dev).
+    Dir(PathBuf),
+    /// Baked into the binary (`--features embed-web`).
+    #[cfg(feature = "embed-web")]
+    Embedded,
+    None,
+}
+
+pub fn router(state: AppState, web: Web) -> Router {
     let api = Router::new()
         .route("/status", get(status))
         .route("/setup", post(setup))
@@ -87,9 +97,14 @@ pub fn router(state: AppState, web: Option<PathBuf>) -> Router {
         .fallback(|| async { ApiError::not_found() });
 
     let mut app = Router::new().nest("/api", api).with_state(state);
-    if let Some(dir) = web {
-        let index = dir.join("index.html");
-        app = app.fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(index)));
+    match web {
+        Web::Dir(dir) => {
+            let index = dir.join("index.html");
+            app = app.fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(index)));
+        }
+        #[cfg(feature = "embed-web")]
+        Web::Embedded => app = app.fallback(embedded::serve),
+        Web::None => {}
     }
     app.layer(tower_http::trace::TraceLayer::new_for_http())
 }
@@ -1525,4 +1540,50 @@ async fn upload_abort(
         .call(move |c| crate::resumable::abort(c, &store, u.id, &id))
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(feature = "embed-web")]
+mod embedded {
+    use axum::http::{header, StatusCode, Uri};
+    use axum::response::{IntoResponse, Response};
+
+    #[derive(rust_embed::RustEmbed)]
+    #[folder = "../../web/dist"]
+    struct Assets;
+
+    pub fn available() -> bool {
+        Assets::get("index.html").is_some()
+    }
+
+    /// SPA serving: real files by path, everything else → index.html.
+    pub async fn serve(uri: Uri) -> Response {
+        let path = uri.path().trim_start_matches('/');
+        let (file, path) = match Assets::get(path).filter(|_| !path.is_empty()) {
+            Some(f) => (f, path),
+            None => match Assets::get("index.html") {
+                Some(f) => (f, "index.html"),
+                None => return StatusCode::NOT_FOUND.into_response(),
+            },
+        };
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        // Vite fingerprints assets/*, so they can be cached forever.
+        let cache = if path.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        (
+            [
+                (header::CONTENT_TYPE, mime.as_ref().to_string()),
+                (header::CACHE_CONTROL, cache.to_string()),
+            ],
+            file.data,
+        )
+            .into_response()
+    }
+}
+
+#[cfg(feature = "embed-web")]
+pub fn embedded_available() -> bool {
+    embedded::available()
 }
