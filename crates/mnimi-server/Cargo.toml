@@ -4,6 +4,7 @@ description = "mními server: LAN photo + file cloud (axum + SQLite + content-ad
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "mnimi"

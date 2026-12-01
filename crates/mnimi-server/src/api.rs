@@ -945,16 +945,16 @@ async fn original(
 ) -> ApiResult<Response> {
     let a = st.db.call(move |c| visible_asset(c, u.id, id)).await?;
     let path = st.store.blob_path(&a.hash);
-    let mut res = ServeFile::new_with_mime(
+    // ServeFile's error type is Infallible.
+    let Ok(res) = ServeFile::new_with_mime(
         &path,
         &a.mime
             .parse()
             .unwrap_or(mime_guess::mime::APPLICATION_OCTET_STREAM),
     )
     .oneshot(req)
-    .await
-    .map_err(|e| ApiError::internal(e.to_string()))?
-    .map(Body::new);
+    .await;
+    let mut res = res.map(Body::new);
     let disp = if q.download == Some(true) {
         "attachment"
     } else {
