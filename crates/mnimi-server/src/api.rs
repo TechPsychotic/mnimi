@@ -53,6 +53,15 @@ pub fn router(state: AppState, web: Option<PathBuf>) -> Router {
         .route("/devices", get(list_devices).post(register_device))
         .route("/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/assets/check", post(check_hashes))
+        .route("/uploads", post(upload_create))
+        .route(
+            "/uploads/:id",
+            get(upload_status)
+                .put(upload_chunk)
+                .delete(upload_abort)
+                .layer(DefaultBodyLimit::max(crate::resumable::MAX_CHUNK)),
+        )
+        .route("/uploads/:id/complete", post(upload_complete))
         .route("/timeline", get(timeline))
         .route("/facets", get(facets))
         .route("/stats", get(stats))
@@ -109,6 +118,7 @@ async fn status(
         "name": "mními",
         "version": env!("CARGO_PKG_VERSION"),
         "needs_setup": users == 0,
+        "server_id": st.store.server_id(),
         "user": me,
     })))
 }
@@ -1442,4 +1452,77 @@ async fn import_takeout(
         jobs.notify_one();
     });
     Ok(Json(json!({ "started": true })))
+}
+
+// ───────────────────────────── resumable uploads ─────────────────────────────
+
+async fn upload_create(
+    State(st): State<AppState>,
+    Auth(u): Auth,
+    Json(b): Json<crate::resumable::NewUpload>,
+) -> ApiResult<Json<crate::resumable::Created>> {
+    let store = st.store.clone();
+    Ok(Json(
+        st.db
+            .call(move |c| crate::resumable::create(c, &store, u.id, &b))
+            .await?,
+    ))
+}
+
+async fn upload_status(
+    State(st): State<AppState>,
+    Auth(u): Auth,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (offset, size) = st
+        .db
+        .call(move |c| crate::resumable::status(c, u.id, &id))
+        .await?;
+    Ok(Json(json!({ "offset": offset, "size": size })))
+}
+
+#[derive(Deserialize)]
+struct OffsetQ {
+    offset: u64,
+}
+
+async fn upload_chunk(
+    State(st): State<AppState>,
+    Auth(u): Auth,
+    Path(id): Path<String>,
+    Query(q): Query<OffsetQ>,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    let store = st.store.clone();
+    let offset = st
+        .db
+        .call(move |c| crate::resumable::append(c, &store, u.id, &id, q.offset, &body))
+        .await?;
+    Ok(Json(json!({ "offset": offset })))
+}
+
+async fn upload_complete(
+    State(st): State<AppState>,
+    Auth(u): Auth,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::ingest::Ingested>> {
+    let store = st.store.clone();
+    let r = st
+        .db
+        .call(move |c| crate::resumable::complete(c, &store, u.id, &id))
+        .await?;
+    st.jobs.notify_one();
+    Ok(Json(r))
+}
+
+async fn upload_abort(
+    State(st): State<AppState>,
+    Auth(u): Auth,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let store = st.store.clone();
+    st.db
+        .call(move |c| crate::resumable::abort(c, &store, u.id, &id))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

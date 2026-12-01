@@ -36,9 +36,10 @@ impl Store {
         };
         let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         for e in rd.flatten() {
-            if e.metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| t < cutoff)
+            // Only loose files: tmp/uploads holds resumable parts (swept by resumable.rs).
+            let md = e.metadata();
+            if md.as_ref().is_ok_and(|m| m.is_file())
+                && md.and_then(|m| m.modified()).is_ok_and(|t| t < cutoff)
             {
                 let _ = std::fs::remove_file(e.path());
             }
@@ -52,6 +53,30 @@ impl Store {
     /// Drop-folder for server-side imports (Takeout zips, folders) + reports.
     pub fn import_dir(&self) -> PathBuf {
         self.root.join("import")
+    }
+
+    /// Parts of resumable uploads (kept across restarts; see resumable.rs).
+    pub fn uploads_dir(&self) -> PathBuf {
+        self.root.join("tmp/uploads")
+    }
+
+    pub fn upload_part(&self, id: &str) -> PathBuf {
+        self.uploads_dir().join(id)
+    }
+
+    /// Stable identity of this server (mDNS TXT + /api/status), so clients
+    /// can tell "my home server" from another mními on the same network.
+    pub fn server_id(&self) -> String {
+        let p = self.root.join("server-id");
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            let s = s.trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let _ = std::fs::write(&p, &id);
+        id
     }
 
     pub fn tmp_path(&self) -> PathBuf {

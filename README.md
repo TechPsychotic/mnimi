@@ -44,7 +44,7 @@ For hot reload on the UI, keep the server running and use `cd web && npm run dev
 ## CLI
 
 ```sh
-mnimi serve [--addr 0.0.0.0:7070] [--web web/dist]
+mnimi serve [--addr 0.0.0.0:7070] [--web web/dist] [--no-mdns]   # advertises _mnimi._tcp on the LAN
 mnimi user add <username> --password … [--name "Display Name"] [--admin]
 mnimi user list
 mnimi import <dir> --user <username> [--device "Old phone"] [--folder /Docs] [--media-in-files]
@@ -96,6 +96,8 @@ mnimi.db                      SQLite (WAL)
 | `POST /devices` | register a backup client and get a `device_id` |
 | `POST /upload` (multipart) | fields `device_id`, `source_path`, `mtime` (ms), `tz_offset` (min), `folder`, then `file`; text fields apply to the files after them |
 | `POST /assets/check {hashes}` | which BLAKE3 hashes you already have, so clients can skip them |
+| `POST /uploads` · `PUT /uploads/:id?offset=N` · `GET /uploads/:id` · `POST /uploads/:id/complete` · `DELETE /uploads/:id` | resumable chunked upload for backup clients (send the BLAKE3 `hash` to skip what the server already has) |
+| `GET /imports` · `POST /imports/takeout {names, tz}` | Google Takeout import from your drop folder |
 | `GET /timeline?media&source&device&year&favorite&q&before&limit` | your photos and videos, newest first, cursor-paginated |
 | `GET /facets` · `GET /stats` | filter counts, storage |
 | `GET/PATCH/DELETE /assets/:id` · `/thumb?size=sm\|lg` · `/original` (Range) | asset access |

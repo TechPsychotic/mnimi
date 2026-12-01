@@ -20,6 +20,7 @@ clap = { version = "4.5", features = ["derive", "env"] }
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 kamadak-exif = "0.6"
+mdns-sd = "0.22"
 mime_guess = "2"
 rand = "0.8"
 rusqlite = { version = "0.41", features = ["bundled"] }

@@ -3,10 +3,12 @@
 mod api;
 mod auth;
 mod db;
+mod discovery;
 mod error;
 mod import;
 mod ingest;
 mod media;
+mod resumable;
 mod store;
 mod takeout;
 mod worker;
@@ -46,6 +48,9 @@ enum Cmd {
         /// Built web UI (web/dist). Defaults to ./web/dist or <exe dir>/web if present.
         #[arg(long, env = "MNIMI_WEB")]
         web: Option<PathBuf>,
+        /// Don't advertise the server on the LAN via mDNS (_mnimi._tcp).
+        #[arg(long, env = "MNIMI_NO_MDNS")]
+        no_mdns: bool,
     },
     /// Import a local folder into a user's library.
     Import {
@@ -108,13 +113,35 @@ async fn main() -> anyhow::Result<()> {
     let db = db::Db::open(&store.db_path())?;
 
     match cli.cmd {
-        Cmd::Serve { addr, web } => {
+        Cmd::Serve { addr, web, no_mdns } => {
             let web = web.or_else(default_web);
             match &web {
                 Some(w) => tracing::info!("web UI: {}", w.display()),
                 None => tracing::warn!("no web UI found (build web/ or pass --web); API only"),
             }
             store.clean_stale_tmp();
+            {
+                // Stale resumable sessions: now, then hourly.
+                let (db, store) = (db.clone(), store.clone());
+                tokio::spawn(async move {
+                    loop {
+                        let st = store.clone();
+                        if let Ok(n) = db.call(move |c| Ok(resumable::sweep(c, &st)?)).await {
+                            if n > 0 {
+                                tracing::info!("swept {n} stale upload sessions");
+                            }
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                    }
+                });
+            }
+            let _mdns = if no_mdns || addr.ip().is_loopback() {
+                None
+            } else {
+                discovery::advertise(addr.port(), &store.server_id())
+                    .map_err(|e| tracing::warn!("mDNS disabled: {e:#}"))
+                    .ok()
+            };
             let jobs = Arc::new(tokio::sync::Notify::new());
             worker::spawn(db.clone(), store.clone(), jobs.clone());
             let state = api::AppState {

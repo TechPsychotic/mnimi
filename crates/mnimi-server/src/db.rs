@@ -181,7 +181,7 @@ pub fn now() -> i64 {
 }
 
 /// Schema version this binary expects (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Forward-only migrations. `SCHEMA` above is the v1 baseline (all
 /// `IF NOT EXISTS`); each step here moves the database one version on.
@@ -214,6 +214,26 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
             "#,
         )?;
         v = 2;
+    }
+    if v < 3 {
+        // v3: resumable upload sessions (resumable.rs).
+        conn.execute_batch(
+            r#"
+            BEGIN;
+            CREATE TABLE IF NOT EXISTS upload_sessions (
+              id         TEXT PRIMARY KEY,
+              user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              size       INTEGER NOT NULL,
+              received   INTEGER NOT NULL DEFAULT 0,
+              meta       TEXT NOT NULL,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+            PRAGMA user_version = 3;
+            COMMIT;
+            "#,
+        )?;
+        v = 3;
     }
     debug_assert_eq!(v, SCHEMA_VERSION);
     Ok(())

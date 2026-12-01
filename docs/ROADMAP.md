@@ -106,7 +106,7 @@ logo) is display text only — accented paths break cargo/npm/Docker/cross tools
 - [ ] Verified only against synthetic fixtures so far — run on a real export
       and extend the matcher with anything it reports as unmatched.
 
-### P2 — Auto-backup clients
+### P2 — Auto-backup clients (server side done 2026-12-01)
 - [ ] **Android/iOS app (Flutter)** — `mnimi-photos`: gallery UI + background
       backup. Home-network detection via mDNS (`_mnimi._tcp`) + optional SSID
       allow-list; only backs up on Wi-Fi (+ optionally charging). Chunked,
@@ -115,8 +115,12 @@ logo) is display text only — accented paths break cargo/npm/Docker/cross tools
       (iOS limits background time — best effort + backup on app open).
 - [ ] Desktop sync agent (`mnimi sync`): watch folders (Documents, Pictures)
       two-way, conflict copies, selective sync
-- [ ] Resumable chunked upload protocol (tus-like) server side
-- [ ] mDNS advertisement from the server
+- [x] Resumable chunked upload protocol server side (`/api/uploads`: create
+      with optional BLAKE3 hash → dedup shortcut; PUT chunks at offsets, 409 +
+      resume point when out of sync; complete verifies the hash; sessions in
+      SQLite + parts on disk survive restarts; swept after 7 days)
+- [x] mDNS advertisement `_mnimi._tcp.local.` (TXT: id, version, api, path)
+      with a stable server id (`/api/status` → `server_id`); `--no-mdns`
 
 ### P3 — Photos intelligence
 - [ ] Job worker + remote worker mode
