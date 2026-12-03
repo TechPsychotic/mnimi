@@ -11,7 +11,7 @@ if ! findmnt -T "$DATA" >/dev/null 2>&1 || [[ "$(findmnt -n -o TARGET -T "$DATA"
   read -r ok; [[ "$ok" == y ]] || exit 1
 fi
 
-apt-get install -y --no-install-recommends ffmpeg >/dev/null   # video thumbnails, HEIC fallback
+apt-get update -qq && apt-get install -y --no-install-recommends ffmpeg smartmontools >/dev/null   # video/HEIC thumbnails; disk health
 id mnimi >/dev/null 2>&1 || useradd --system --home /opt/mnimi --shell /usr/sbin/nologin mnimi
 install -d -o mnimi -g mnimi "$DATA"
 install -d /opt/mnimi

@@ -66,11 +66,15 @@ GPS, captions, favourites, people and albums come along; re-running is safe.
 ```sh
 deploy/build-pi.sh                       # needs cargo-zigbuild + zig, or CROSS=1 with cross
 scp dist/mnimi-aarch64.tar.gz pi@raspberrypi.local:
-ssh pi@raspberrypi.local 'tar xzf mnimi-aarch64.tar.gz && cd mnimi && sudo ./install.sh /mnt/mnimi'
+ssh pi@raspberrypi.local 'tar xzf mnimi-aarch64.tar.gz'
+ssh -t pi@raspberrypi.local 'sudo ~/mnimi/setup-pi.sh /dev/sda'
 ```
 
-Mount the USB disk at `/mnt/mnimi` first. The database and originals must not
-live on the SD card. Use a powered USB hub for 3.5" drives.
+`setup-pi.sh` shows what's on the USB disk, and only after you type `erase`
+formats it ext4 and mounts it at `/mnt/mnimi` (fstab, `nofail`). It then
+installs the service and creates your Takeout drop folder. The database and
+originals never live on the SD card. Use a powered USB hub for 3.5" drives.
+Tested on a Pi 4 (8 GB) running Ubuntu 26.10.
 
 ## Layout
 

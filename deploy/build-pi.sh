@@ -23,6 +23,6 @@ fi
 
 rm -rf dist/mnimi && mkdir -p dist/mnimi
 cp "target/$TARGET/release/mnimi" dist/mnimi/
-cp deploy/mnimi.service deploy/install.sh dist/mnimi/
+cp deploy/mnimi.service deploy/install.sh deploy/prepare-disk.sh deploy/setup-pi.sh dist/mnimi/
 tar -C dist -czf dist/mnimi-aarch64.tar.gz mnimi
 echo "→ dist/mnimi-aarch64.tar.gz  (scp to the Pi, untar, sudo ./install.sh)"
