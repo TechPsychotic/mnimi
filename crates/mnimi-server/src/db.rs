@@ -181,7 +181,7 @@ pub fn now() -> i64 {
 }
 
 /// Schema version this binary expects (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Forward-only migrations. `SCHEMA` above is the v1 baseline (all
 /// `IF NOT EXISTS`); each step here moves the database one version on.
@@ -234,6 +234,44 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
             "#,
         )?;
         v = 3;
+    }
+    if v < 4 {
+        // v4: Takeout memory across runs, so a big export can be imported a
+        // few zips at a time (and the zips deleted) in any order. A photo's
+        // JSON sidecar or its album's metadata.json may come in a later batch.
+        conn.execute_batch(
+            r#"
+            BEGIN;
+            CREATE TABLE IF NOT EXISTS takeout_sidecars (
+              user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              folder    TEXT NOT NULL,
+              json_name TEXT NOT NULL,
+              trashed   INTEGER NOT NULL DEFAULT 0,
+              matched   INTEGER NOT NULL DEFAULT 0,
+              data      TEXT NOT NULL,
+              PRIMARY KEY (user_id, folder, json_name)
+            );
+            -- media imported before its sidecar was seen
+            CREATE TABLE IF NOT EXISTS takeout_pending (
+              user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              folder   TEXT NOT NULL,
+              name     TEXT NOT NULL,
+              asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+              PRIMARY KEY (user_id, folder, name)
+            );
+            CREATE TABLE IF NOT EXISTS takeout_albums (
+              user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              folder      TEXT NOT NULL,
+              album_id    INTEGER REFERENCES albums(id) ON DELETE SET NULL,
+              title       TEXT,
+              description TEXT,
+              PRIMARY KEY (user_id, folder)
+            );
+            PRAGMA user_version = 4;
+            COMMIT;
+            "#,
+        )?;
+        v = 4;
     }
     debug_assert_eq!(v, SCHEMA_VERSION);
     Ok(())

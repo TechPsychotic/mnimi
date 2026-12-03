@@ -57,6 +57,8 @@ mnimi import-takeout takeout-*.zip --user <username> [--tz +05:30]   # Google Ph
 .zip, copy the zips (no need to unzip) into `<data>/import/<username>/` on the
 server, then Settings → Import in the web UI (or run `import-takeout`). Dates,
 GPS, captions, favourites, people and albums come along; re-running is safe.
+Export too big to keep on disk next to your library? Import a few zips at a
+time and delete them as you go; a photo's metadata can arrive in a later batch.
 
 `--data` (or `MNIMI_DATA`) chooses the data directory for every command.
 `import` is idempotent, so re-running it only adds new files.

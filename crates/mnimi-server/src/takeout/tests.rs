@@ -426,3 +426,117 @@ fn imports_split_zip_parts_with_sidecars_in_another_part() {
     let again = run(&db, &store, &opts(vec![z1, z2]), &mut |_| {}).unwrap();
     assert_eq!(again.media_new + again.files_new, 0);
 }
+
+/// Everything a user would see, in a comparable form (live assets only).
+fn snapshot(db: &Db) -> Vec<String> {
+    db.with(|c| {
+        let mut out: Vec<String> = c
+            .prepare(
+                "SELECT a.filename, a.taken_at, a.taken_src, a.lat, a.lon, a.favorite, a.description,
+                        a.source_path, a.source_kind,
+                        (SELECT group_concat(name, ',') FROM asset_people p WHERE p.asset_id=a.id)
+                 FROM assets a WHERE a.trashed_at IS NULL",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok(format!(
+                    "{}|{}|{}|{:?}|{:?}|{}|{:?}|{:?}|{}|{:?}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<f64>>(3)?,
+                    r.get::<_, Option<f64>>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let albums: Vec<String> = c
+            .prepare(
+                "SELECT al.title || '|' || COALESCE(al.description,'') || '|' ||
+                        (SELECT group_concat(a.filename, ',') FROM album_assets aa JOIN assets a ON a.id=aa.asset_id
+                         WHERE aa.album_id=al.id)
+                 FROM albums al",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        out.extend(albums.into_iter().map(|a| format!("album {a}")));
+        let hits: i64 = c
+            .query_row("SELECT COUNT(*) FROM assets_fts WHERE assets_fts MATCH '\"priya\" OR \"screenshots\"'", [], |r| r.get(0))
+            .unwrap();
+        out.push(format!("fts {hits}"));
+        out.sort();
+        out
+    })
+}
+
+/// A big export imported a part at a time (deleting parts in between) must
+/// end up exactly like importing all parts together, in either order.
+#[test]
+fn batches_in_any_order_match_a_single_run() {
+    // Album title differs from its folder name, so a late metadata.json has
+    // to rename the album made in an earlier batch.
+    let files: Vec<_> = fixture()
+        .into_iter()
+        .map(|(p, b, m)| {
+            if p == format!("{GOA}/metadata.json") {
+                let v =
+                    serde_json::json!({"title": "Goa, with the gang", "description": "Dec 2019"});
+                (p, serde_json::to_vec(&v).unwrap(), m)
+            } else {
+                (p, b, m)
+            }
+        })
+        .collect();
+    let media: Vec<_> = files.iter().filter(|f| !f.2).collect();
+    let meta: Vec<_> = files.iter().filter(|f| f.2).collect();
+
+    let (d0, db0, st0) = setup();
+    let (za, zb) = (d0.path().join("a.zip"), d0.path().join("b.zip"));
+    write_zip(&za, &media);
+    write_zip(&zb, &meta);
+    run(&db0, &st0, &opts(vec![za.clone(), zb.clone()]), &mut |_| {}).unwrap();
+    let want = snapshot(&db0);
+
+    for (first, second, media_first) in [(&za, &zb, true), (&zb, &za, false)] {
+        let (_d, db, st) = setup();
+        let r1 = run(&db, &st, &opts(vec![first.clone()]), &mut |_| {}).unwrap();
+        if media_first {
+            // Nothing to match yet: every photo waits for its sidecar.
+            assert_eq!(r1.media_unmatched, 11, "{r1:#?}");
+        } else {
+            assert_eq!(r1.media_unmatched, 0);
+        }
+        let r2 = run(&db, &st, &opts(vec![second.clone()]), &mut |_| {}).unwrap();
+        assert!(r2.errors.is_empty(), "{:?}", r2.errors);
+        assert_eq!(r2.media_unmatched, 1, "media_first={media_first} {r2:#?}");
+        assert_eq!(r2.sidecars_orphan, 1, "media_first={media_first} {r2:#?}");
+        assert_eq!(r2.resolved_from_earlier, if media_first { 10 } else { 0 });
+        let got = snapshot(&db);
+        assert_eq!(got, want, "media_first={media_first}");
+        assert!(
+            got.iter()
+                .any(|l| l.starts_with("album Goa, with the gang|Dec 2019|")),
+            "{got:#?}"
+        );
+        assert!(
+            got.iter()
+                .any(|l| l.starts_with("shot.png|") && l.contains("screenshot")),
+            "{got:#?}"
+        );
+        // A photo Google had in the bin can only be binned once we learn that.
+        let binned: i64 = db.with(|c| {
+            c.query_row("SELECT COUNT(*) FROM assets WHERE filename='trash_me.jpg' AND trashed_at IS NOT NULL", [], |r| r.get(0))
+                .unwrap()
+        });
+        assert_eq!(binned, media_first as i64);
+    }
+}

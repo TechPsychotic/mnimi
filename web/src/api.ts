@@ -69,6 +69,7 @@ export type TakeoutReport = {
   files_new: number;
   files_duplicate: number;
   sidecars_matched: number;
+  resolved_from_earlier?: number;
   matched_by: Record<string, number>;
   media_unmatched: number;
   unmatched_examples: string[];

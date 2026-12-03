@@ -14,9 +14,16 @@
 //! Re-running is safe: content hashing makes every already-imported file a
 //! duplicate, album links are idempotent, and sidecar metadata only fills gaps.
 //!
+//! Runs remember each other (schema v4: `takeout_sidecars`, `takeout_pending`,
+//! `takeout_albums`), so an export too big to keep on disk at once can be
+//! imported a few parts at a time, in any order, deleting parts as you go: a
+//! sidecar seen earlier matches media imported later, media imported without
+//! its sidecar is fixed up when the sidecar arrives, and an album created
+//! under its folder name gets its real title once `metadata.json` shows up.
+//!
 //! Sidecar naming has changed across export eras; see [`match_sidecar`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,7 +31,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context};
 use chrono::{Local, Offset, TimeZone};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::{now, reindex_fts, Db};
 use crate::ingest::{self, Provenance};
@@ -49,10 +56,15 @@ pub struct Report {
     pub files_new: u64,
     pub files_duplicate: u64,
     pub sidecars_matched: u64,
+    /// Photos from earlier runs whose sidecar turned up in this one.
+    pub resolved_from_earlier: u64,
     /// How sidecars were matched (exact, truncated, duplicate, edited, title, live_photo).
     pub matched_by: BTreeMap<String, u64>,
+    /// Across all your Takeout imports so far: photos still waiting for a
+    /// sidecar (it may be in a part not imported yet) …
     pub media_unmatched: u64,
     pub unmatched_examples: Vec<String>,
+    /// … and sidecars no photo has matched yet.
     pub sidecars_orphan: u64,
     pub orphan_examples: Vec<String>,
     pub albums_created: u64,
@@ -69,14 +81,6 @@ pub struct Report {
 }
 
 const EXAMPLES: usize = 50;
-
-impl Report {
-    fn example(list: &mut Vec<String>, s: String) {
-        if list.len() < EXAMPLES {
-            list.push(s);
-        }
-    }
-}
 
 // ───────────────────────────── sidecar matching ─────────────────────────────
 
@@ -451,7 +455,7 @@ fn is_album_folder(folder: &str) -> bool {
 
 // ───────────────────────────── sidecars ─────────────────────────────
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Sidecar {
     json_name: String,
     title: String,
@@ -591,10 +595,12 @@ pub fn run(
         }
         rep.entries_done += 1;
     }
+    db.with(|c| remember(c, uid, &sidecars, &albums_meta))?;
+    // Match against every sidecar seen so far, not just this run's.
+    let sidecars = db.with(|c| load_sidecars(c, uid))?;
     progress(&rep);
 
     // Pass 2: media + Drive files.
-    let mut used: HashSet<(String, usize)> = HashSet::new();
     let mut album_ids: HashMap<String, i64> = HashMap::new();
     for (n, e) in entries.iter().enumerate() {
         let area = classify(e);
@@ -611,8 +617,6 @@ pub fn run(
                 &folder,
                 &name,
                 &sidecars,
-                &albums_meta,
-                &mut used,
                 &mut album_ids,
                 &mut rep,
             ),
@@ -633,17 +637,10 @@ pub fn run(
         }
     }
 
-    for (folder, list) in &sidecars {
-        for (i, s) in list.iter().enumerate() {
-            if !used.contains(&(folder.clone(), i)) && !s.trashed {
-                rep.sidecars_orphan += 1;
-                Report::example(
-                    &mut rep.orphan_examples,
-                    format!("{folder}/{}", s.json_name),
-                );
-            }
-        }
-    }
+    db.with(|c| -> anyhow::Result<()> {
+        rep.resolved_from_earlier = resolve_pending(c, uid, &sidecars, opts.tz_offset_min)?;
+        outstanding(c, uid, &mut rep)
+    })?;
 
     rep.finished_at = Some(now());
     rep.entries_done = rep.entries_total;
@@ -704,8 +701,6 @@ fn import_media(
     folder: &str,
     name: &str,
     sidecars: &HashMap<String, Vec<Sidecar>>,
-    albums_meta: &HashMap<String, AlbumMeta>,
-    used: &mut HashSet<(String, usize)>,
     album_ids: &mut HashMap<String, i64>,
     rep: &mut Report,
 ) -> anyhow::Result<()> {
@@ -728,16 +723,12 @@ fn import_media(
         .collect();
     let side = match match_sidecar(name, &cands) {
         Some((i, kind)) => {
-            used.insert((folder.to_string(), i));
+            db.with(|c| mark_matched(c, uid, folder, &list[i].json_name))?;
             rep.sidecars_matched += 1;
             *rep.matched_by.entry(kind.label().into()).or_default() += 1;
             Some(&list[i])
         }
-        None => {
-            rep.media_unmatched += 1;
-            Report::example(&mut rep.unmatched_examples, format!("{folder}/{name}"));
-            None
-        }
+        None => None,
     };
     if side.is_some_and(|s| s.trashed) {
         rep.skipped_trashed += 1;
@@ -767,8 +758,22 @@ fn import_media(
         } else {
             rep.media_new += 1;
         }
-        if let Some(s) = side {
-            apply_sidecar(c, r.asset_id, s, fixed)?;
+        match side {
+            Some(s) => {
+                apply_sidecar(c, r.asset_id, s, fixed)?;
+                c.execute(
+                    "DELETE FROM takeout_pending WHERE user_id=?1 AND folder=?2 AND name=?3",
+                    params![uid, folder, name],
+                )?;
+            }
+            // Its sidecar may be in a part that hasn't been imported yet.
+            None => {
+                c.execute(
+                    "INSERT INTO takeout_pending(user_id,folder,name,asset_id) VALUES (?1,?2,?3,?4)
+                     ON CONFLICT(user_id,folder,name) DO UPDATE SET asset_id=excluded.asset_id",
+                    params![uid, folder, name, r.asset_id],
+                )?;
+            }
         }
         if is_album_folder(folder) {
             let media_kind: String = c.query_row("SELECT media FROM assets WHERE id=?1", [r.asset_id], |x| x.get(0))?;
@@ -776,9 +781,7 @@ fn import_media(
                 let aid = match album_ids.get(folder) {
                     Some(id) => *id,
                     None => {
-                        let meta = albums_meta.get(folder);
-                        let title = meta.and_then(|m| m.title.clone()).unwrap_or_else(|| folder.rsplit('/').next().unwrap_or(folder).to_string());
-                        let id = album_for(c, uid, &title, meta.and_then(|m| m.description.as_deref()), rep)?;
+                        let id = album_for_folder(c, uid, folder, rep)?;
                         album_ids.insert(folder.to_string(), id);
                         id
                     }
@@ -821,6 +824,27 @@ fn apply_sidecar(c: &Connection, id: i64, s: &Sidecar, fixed: Option<i64>) -> an
         c.execute("UPDATE assets SET favorite=1 WHERE id=?1", [id])?;
     }
     let mut text_changed = false;
+    // Imported before its sidecar was seen: swap the stand-in origin for the
+    // phone folder Google recorded, and re-derive screenshot/camera/etc.
+    if let Some(dev) = &s.device_folder {
+        let (path, filename, media_kind, has_camera): (Option<String>, String, String, bool) = c.query_row(
+            "SELECT source_path, filename, media, camera_make IS NOT NULL OR camera_model IS NOT NULL FROM assets WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        if media_kind != "file"
+            && path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("Google Photos/"))
+        {
+            let kind = media::classify_source(Some(dev), &filename, has_camera);
+            c.execute(
+                "UPDATE assets SET source_path=?1, source_kind=?2 WHERE id=?3",
+                params![dev, kind, id],
+            )?;
+            text_changed = true;
+        }
+    }
     if desc.is_none() {
         if let Some(d) = &s.description {
             c.execute(
@@ -840,6 +864,203 @@ fn apply_sidecar(c: &Connection, id: i64, s: &Sidecar, fixed: Option<i64>) -> an
         reindex_fts(c, id)?;
     }
     Ok(())
+}
+
+// ─────────────────────── memory across runs ───────────────────────
+
+fn folder_title(folder: &str) -> String {
+    folder.rsplit('/').next().unwrap_or(folder).to_string()
+}
+
+/// Persist this run's sidecars and album metadata. An album that an earlier
+/// run had to name after its folder gets its real title and description now.
+fn remember(
+    c: &mut Connection,
+    uid: i64,
+    sidecars: &HashMap<String, Vec<Sidecar>>,
+    albums: &HashMap<String, AlbumMeta>,
+) -> anyhow::Result<()> {
+    let tx = c.transaction()?;
+    {
+        let mut ins = tx.prepare(
+            "INSERT INTO takeout_sidecars(user_id,folder,json_name,trashed,data) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(user_id,folder,json_name) DO UPDATE SET trashed=excluded.trashed, data=excluded.data",
+        )?;
+        for (folder, list) in sidecars {
+            for s in list {
+                ins.execute(params![
+                    uid,
+                    folder,
+                    s.json_name,
+                    s.trashed,
+                    serde_json::to_string(s)?
+                ])?;
+            }
+        }
+    }
+    for (folder, m) in albums {
+        tx.execute(
+            "INSERT INTO takeout_albums(user_id,folder,title,description) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(user_id,folder) DO UPDATE SET
+               title=COALESCE(excluded.title,title), description=COALESCE(excluded.description,description)",
+            params![uid, folder, m.title, m.description],
+        )?;
+        let album: Option<i64> = tx.query_row(
+            "SELECT album_id FROM takeout_albums WHERE user_id=?1 AND folder=?2",
+            params![uid, folder],
+            |r| r.get(0),
+        )?;
+        let Some(aid) = album else { continue };
+        if let Some(t) = &m.title {
+            // Only if it still has the stand-in name (the user may have renamed it).
+            tx.execute(
+                "UPDATE albums SET title=?1 WHERE id=?2 AND title=?3",
+                params![t, aid, folder_title(folder)],
+            )?;
+        }
+        if let Some(d) = &m.description {
+            tx.execute(
+                "UPDATE albums SET description=?1 WHERE id=?2 AND description IS NULL",
+                params![d, aid],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Every sidecar seen in any run, by folder.
+fn load_sidecars(c: &Connection, uid: i64) -> anyhow::Result<HashMap<String, Vec<Sidecar>>> {
+    let mut out: HashMap<String, Vec<Sidecar>> = HashMap::new();
+    let mut st = c.prepare(
+        "SELECT folder, data FROM takeout_sidecars WHERE user_id=?1 ORDER BY folder, json_name",
+    )?;
+    let rows = st.query_map([uid], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (folder, data) = row?;
+        out.entry(folder)
+            .or_default()
+            .push(serde_json::from_str(&data)?);
+    }
+    Ok(out)
+}
+
+fn mark_matched(
+    c: &Connection,
+    uid: i64,
+    folder: &str,
+    json_name: &str,
+) -> rusqlite::Result<usize> {
+    c.execute(
+        "UPDATE takeout_sidecars SET matched=1 WHERE user_id=?1 AND folder=?2 AND json_name=?3",
+        params![uid, folder, json_name],
+    )
+}
+
+/// Media imported in earlier runs without a sidecar: apply any that has
+/// arrived since. Returns how many were resolved.
+fn resolve_pending(
+    c: &mut Connection,
+    uid: i64,
+    sidecars: &HashMap<String, Vec<Sidecar>>,
+    fixed: Option<i64>,
+) -> anyhow::Result<u64> {
+    let tx = c.transaction()?;
+    let pending: Vec<(String, String, i64)> = tx
+        .prepare("SELECT folder, name, asset_id FROM takeout_pending WHERE user_id=?1")?
+        .query_map([uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut n = 0;
+    for (folder, name, asset_id) in pending {
+        let Some(list) = sidecars.get(&folder) else {
+            continue;
+        };
+        let cands: Vec<Cand> = list
+            .iter()
+            .map(|s| Cand {
+                json_name: &s.json_name,
+                title: &s.title,
+            })
+            .collect();
+        let Some((i, _)) = match_sidecar(&name, &cands) else {
+            continue;
+        };
+        let s = &list[i];
+        if s.trashed {
+            // Google had it in the bin; we only learned that after importing it.
+            tx.execute(
+                "UPDATE assets SET trashed_at=COALESCE(trashed_at, ?1) WHERE id=?2",
+                params![now(), asset_id],
+            )?;
+        } else {
+            apply_sidecar(&tx, asset_id, s, fixed)?;
+        }
+        mark_matched(&tx, uid, &folder, &s.json_name)?;
+        tx.execute(
+            "DELETE FROM takeout_pending WHERE user_id=?1 AND folder=?2 AND name=?3",
+            params![uid, folder, name],
+        )?;
+        n += 1;
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+/// What's still unresolved across all runs (not just this one).
+fn outstanding(c: &Connection, uid: i64, rep: &mut Report) -> anyhow::Result<()> {
+    rep.media_unmatched = c.query_row(
+        "SELECT COUNT(*) FROM takeout_pending WHERE user_id=?1",
+        [uid],
+        |r| r.get::<_, i64>(0),
+    )? as u64;
+    rep.unmatched_examples = c
+        .prepare(&format!("SELECT folder || '/' || name FROM takeout_pending WHERE user_id=?1 ORDER BY 1 LIMIT {EXAMPLES}"))?
+        .query_map([uid], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    rep.sidecars_orphan = c.query_row(
+        "SELECT COUNT(*) FROM takeout_sidecars WHERE user_id=?1 AND matched=0 AND trashed=0",
+        [uid],
+        |r| r.get::<_, i64>(0),
+    )? as u64;
+    rep.orphan_examples = c
+        .prepare(&format!(
+            "SELECT folder || '/' || json_name FROM takeout_sidecars
+             WHERE user_id=?1 AND matched=0 AND trashed=0 ORDER BY 1 LIMIT {EXAMPLES}"
+        ))?
+        .query_map([uid], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(())
+}
+
+/// The album for a Takeout album folder: the one made for it before, else
+/// one titled from its metadata.json (or the folder name until that's seen).
+fn album_for_folder(
+    c: &Connection,
+    uid: i64,
+    folder: &str,
+    rep: &mut Report,
+) -> anyhow::Result<i64> {
+    let row: Option<(Option<i64>, Option<String>, Option<String>)> = c
+        .query_row(
+            "SELECT album_id, title, description FROM takeout_albums WHERE user_id=?1 AND folder=?2",
+            params![uid, folder],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((Some(id), _, _)) = row {
+        return Ok(id);
+    }
+    let (title, desc) = row.map(|(_, t, d)| (t, d)).unwrap_or_default();
+    let title = title.unwrap_or_else(|| folder_title(folder));
+    let id = album_for(c, uid, &title, desc.as_deref(), rep)?;
+    c.execute(
+        "INSERT INTO takeout_albums(user_id,folder,album_id) VALUES (?1,?2,?3)
+         ON CONFLICT(user_id,folder) DO UPDATE SET album_id=excluded.album_id",
+        params![uid, folder, id],
+    )?;
+    Ok(id)
 }
 
 fn album_for(

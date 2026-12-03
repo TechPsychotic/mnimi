@@ -104,7 +104,16 @@ logo) is display text only — accented paths break cargo/npm/Docker/cross tools
 - [x] Resumable/idempotent (content hashing; album links and metadata only
       fill gaps); per-user drop folder `<data>/import/<user>/`; JSON report in
       `<data>/import/reports/`; progress in the UI.
-- [x] Schema migrations (`PRAGMA user_version`; v2 = captions, people, FTS).
+- [x] **Batch imports in any order** (v4 tables `takeout_sidecars`,
+      `takeout_pending`, `takeout_albums`): an export bigger than the disk can
+      hold twice is imported a few parts at a time, deleting parts in between.
+      Sidecars seen earlier match later media; media imported before its
+      sidecar is fixed up (date, GPS, people, origin → screenshot etc., Google
+      bin → mními trash) when it arrives; albums named after their folder get
+      the real title from a late `metadata.json`. Tested: A→B and B→A end
+      identical to one run over A+B.
+- [x] Schema migrations (`PRAGMA user_version`; v2 = captions, people, FTS;
+      v3 = upload sessions; v4 = Takeout memory).
 - [ ] Verified only against synthetic fixtures so far — run on a real export
       and extend the matcher with anything it reports as unmatched.
 

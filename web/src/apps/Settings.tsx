@@ -379,17 +379,21 @@ function ImportTakeout() {
               <Stat label="Already here" value={(r.media_duplicate + r.files_duplicate).toLocaleString()} />
               <Stat label="Drive files" value={r.files_new.toLocaleString()} />
               <Stat label="Albums" value={`${r.albums_created} new`} />
-              <Stat label="Metadata matched" value={r.sidecars_matched.toLocaleString()} />
-              <Stat label="No metadata" value={r.media_unmatched.toLocaleString()} />
+              <Stat label="Metadata matched" value={(r.sidecars_matched + (r.resolved_from_earlier ?? 0)).toLocaleString()} />
+              {!running && <Stat label="Waiting for metadata" value={r.media_unmatched.toLocaleString()} />}
             </div>
           )}
           {r && !running && (r.media_unmatched > 0 || r.sidecars_orphan > 0 || r.errors.length > 0) && (
             <details className="small">
               <summary className="dim">
-                {r.media_unmatched} without metadata · {r.sidecars_orphan} orphan sidecars · {r.errors.length} errors
+                {r.media_unmatched} waiting for metadata · {r.sidecars_orphan} unused metadata files · {r.errors.length} errors
               </summary>
+              <div className="dim">
+                Across all your imports so far. If you import a few parts at a time, these usually settle once the
+                remaining parts are in.
+              </div>
               <div className="mono small dim report-list">
-                {[...r.errors, ...r.unmatched_examples.map((x) => `no metadata: ${x}`), ...r.orphan_examples.map((x) => `orphan: ${x}`)].map((x, i) => (
+                {[...r.errors, ...r.unmatched_examples.map((x) => `waiting: ${x}`), ...r.orphan_examples.map((x) => `unused: ${x}`)].map((x, i) => (
                   <div key={i}>{x}</div>
                 ))}
               </div>
